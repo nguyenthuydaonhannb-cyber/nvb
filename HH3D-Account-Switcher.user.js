@@ -50,8 +50,15 @@
       <div id="hh3das-head"><span>HH3D Accounts</span><div><button id="hh3das-min" title="Thu gọn">−</button><button id="hh3das-close" title="Ẩn bảng">×</button></div></div>
       <div id="hh3das-body">
         <div id="hh3das-status">Sẵn sàng</div>
+        <div class="hh3das-form">
+          <input id="hh3das-username" type="text" autocomplete="username" placeholder="Tên đăng nhập HH3D">
+          <input id="hh3das-password" type="password" autocomplete="new-password" placeholder="Mật khẩu">
+          <input id="hh3das-editing" type="hidden" value="">
+          <div class="hh3das-form-actions"><button id="hh3das-save">Lưu tài khoản</button><button id="hh3das-cancel" type="button">Hủy sửa</button></div>
+        </div>
+        <div class="hh3das-list-title">Danh sách tài khoản</div>
         <div id="hh3das-list"></div>
-        <div class="hh3das-actions"><button id="hh3das-add">＋ Thêm tài khoản</button><button id="hh3das-next">Chuyển tài khoản tiếp theo</button></div>
+        <div class="hh3das-actions"><button id="hh3das-next">Chuyển tài khoản tiếp theo</button></div>
         <div class="hh3das-note">Mật khẩu được lưu trong bộ nhớ Tampermonkey trên trình duyệt này.</div>
       </div>`;
     const style = document.createElement('style');
@@ -61,6 +68,13 @@
       #hh3das-head button{background:transparent;color:#fff;border:0;font-size:18px;cursor:pointer;margin-left:8px}
       #hh3das-body{padding:10px}
       #hh3das-status{padding:7px 8px;margin-bottom:8px;background:#151a20;border-radius:6px;color:#a8d8ff;min-height:18px;overflow-wrap:anywhere}
+      .hh3das-form{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+      .hh3das-form input{box-sizing:border-box;width:100%;padding:8px;border:1px solid #596575;border-radius:5px;background:#151a20;color:#fff;font-size:13px}
+      .hh3das-form-actions{display:flex;gap:6px}
+      .hh3das-form-actions button{flex:1}
+      #hh3das-save{background:#286b55!important}
+      #hh3das-cancel{background:#586273!important}
+      .hh3das-list-title{font-weight:700;margin:6px 0}
       #hh3das-list{display:flex;flex-direction:column;gap:6px;max-height:230px;overflow:auto}
       .hh3das-account{display:flex;align-items:center;gap:5px;background:#303844;border-radius:6px;padding:6px}
       .hh3das-account .hh3das-login{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -90,7 +104,8 @@
         launch.addEventListener('click', () => { panel.style.display = ''; launch.remove(); });
       }
     });
-    $('#hh3das-add', panel).addEventListener('click', () => editAccount());
+    $('#hh3das-save', panel).addEventListener('click', () => saveAccountFromForm());
+    $('#hh3das-cancel', panel).addEventListener('click', () => clearAccountForm());
     $('#hh3das-next', panel).addEventListener('click', () => switchNext());
     makeDraggable(panel, $('#hh3das-head', panel));
     renderAccounts();
@@ -143,21 +158,44 @@
     });
   }
 
-  function editAccount(id = '') {
+  function clearAccountForm() {
+    $('#hh3das-username').value = '';
+    $('#hh3das-password').value = '';
+    $('#hh3das-editing').value = '';
+    $('#hh3das-save').textContent = 'Lưu tài khoản';
+  }
+
+  function saveAccountFromForm() {
+    const usernameEl = $('#hh3das-username');
+    const passwordEl = $('#hh3das-password');
+    const editingEl = $('#hh3das-editing');
+    const username = usernameEl.value.trim();
+    const password = passwordEl.value;
+    if (!username) { setStatus('Hãy nhập tên đăng nhập.'); usernameEl.focus(); return; }
+    if (!password) { setStatus('Hãy nhập mật khẩu.'); passwordEl.focus(); return; }
     const accounts = getAccounts();
-    const old = accounts.find(x => x.id === id);
-    const username = prompt('Tên đăng nhập HH3D:', old ? old.username : '');
-    if (username === null) return;
-    if (!username.trim()) { alert('Tên đăng nhập không được để trống.'); return; }
-    const password = prompt('Mật khẩu HH3D:', old ? old.password : '');
-    if (password === null) return;
-    if (!password) { alert('Mật khẩu không được để trống.'); return; }
+    const editingId = editingEl.value;
+    const old = accounts.find(x => x.id === editingId);
     if (old) {
-      old.username = username.trim(); old.password = password;
+      old.username = username;
+      old.password = password;
     } else {
-      accounts.push({id: 'a_' + Date.now() + '_' + Math.random().toString(36).slice(2,7), username:username.trim(), password, userId:''});
+      accounts.push({id:'a_' + Date.now() + '_' + Math.random().toString(36).slice(2,7), username, password, userId:''});
     }
-    saveAccounts(accounts); renderAccounts();
+    saveAccounts(accounts);
+    clearAccountForm();
+    renderAccounts();
+    setStatus(old ? 'Đã cập nhật tài khoản: ' + username : 'Đã lưu tài khoản: ' + username);
+  }
+
+  function editAccount(id = '') {
+    const account = getAccounts().find(x => x.id === id);
+    if (!account) return;
+    $('#hh3das-username').value = account.username;
+    $('#hh3das-password').value = account.password;
+    $('#hh3das-editing').value = account.id;
+    $('#hh3das-save').textContent = 'Lưu thay đổi';
+    $('#hh3das-username').focus();
   }
 
   async function startAccount(id) {
