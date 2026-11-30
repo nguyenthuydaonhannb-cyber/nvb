@@ -3,7 +3,7 @@
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
 // @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
-// @version      1.0.2
+// @version      1.0.3
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
 // @match        https://hoathinh3d.id/*
 // @match        https://hoathinh3d.pw/*
@@ -326,7 +326,12 @@
         GM_deleteValue(PENDING); return;
       }
       GM_setValue(PENDING, {...pending, phase:'login'});
-      setStatus('Đã đăng xuất. Đang chuẩn bị đăng nhập ' + account.username + '…');
+      setStatus('Đã đăng xuất. Đang quay về trang chính để mở đăng nhập…');
+      // Trang logout có thể không chứa popup đăng nhập; mở trang chủ trước.
+      if (location.pathname !== '/' || location.search || location.hash) {
+        location.replace(location.origin + '/');
+        return;
+      }
       await performLogin(account);
     } else if (pending.phase === 'login') {
       if (loggedIn()) {
@@ -340,6 +345,12 @@
         }
         GM_deleteValue(PENDING);
       } else {
+        // Luôn mở popup từ trang chủ, nơi nút mở đăng nhập đã được xác nhận.
+        if (location.pathname !== '/' || location.search || location.hash) {
+          setStatus('Đang quay về trang chính để mở đăng nhập…');
+          location.replace(location.origin + '/');
+          return;
+        }
         await performLogin(account);
       }
     }
