@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         HH3D Account Switcher
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
-// @version      1.0.1
+// @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
+// @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
+// @version      1.0.2
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
 // @match        https://hoathinh3d.id/*
 // @match        https://hoathinh3d.pw/*
