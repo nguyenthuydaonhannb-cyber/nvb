@@ -3,7 +3,7 @@
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
 // @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
-// @version      1.0.3
+// @version      1.0.4
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
 // @match        https://hoathinh3d.id/*
 // @match        https://hoathinh3d.pw/*
@@ -24,17 +24,30 @@
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const getAccounts = () => GM_getValue(STORE, []);
   const saveAccounts = value => GM_setValue(STORE, value);
-  const loggedIn = () => {
-    try { return !!(window.hh3dData && String(window.hh3dData.loggedIn) === '1'); }
-    catch (_) { return false; }
-  };
   const currentUserId = () => {
     try {
       const a = window.hh3dData && window.hh3dData.userId;
       if (a !== undefined && a !== null && String(a)) return String(a);
     } catch (_) {}
-    const b = window.sk_online_users && window.sk_online_users.current_user_id;
-    return b === undefined || b === null ? '' : String(b);
+    try {
+      const b = window.sk_online_users && window.sk_online_users.current_user_id;
+      if (b !== undefined && b !== null && String(b)) return String(b);
+    } catch (_) {}
+    const profileLink = document.querySelector('#navdrop .menu-bar a[href*="/profile/"], #navdrop a[href*="/profile/"]');
+    const match = profileLink && profileLink.getAttribute('href')?.match(/\/profile\/(\d+)/);
+    return match ? match[1] : '';
+  };
+  const loggedIn = () => {
+    try {
+      const value = window.hh3dData && window.hh3dData.loggedIn;
+      if (String(value) === '1' || String(value).toLowerCase() === 'true') return true;
+    } catch (_) {}
+    try {
+      const onlineId = window.sk_online_users && window.sk_online_users.current_user_id;
+      if (onlineId !== undefined && onlineId !== null && String(onlineId) && String(onlineId) !== '0') return true;
+    } catch (_) {}
+    // Fallback theo giao diện tài khoản thực tế đã xác nhận trong HTML HH3D.
+    return !!document.querySelector('#navdrop .menu-bar, #ch_head_name, #navdrop a[href*="/profile/"]');
   };
   const setStatus = message => {
     const el = $('#hh3das-status');
@@ -214,7 +227,12 @@
       }
       GM_setValue(PENDING, {accountId:id, phase:'logout', started:Date.now()});
       setStatus('Đang đăng xuất tài khoản hiện tại…');
-      location.href = LOGOUT_URL;
+      // Ưu tiên bấm đúng liên kết đăng xuất của giao diện HH3D nếu có;
+      // nếu trang không render liên kết, dùng URL đăng xuất đã được người dùng xác nhận.
+      const logoutLink = Array.from(document.querySelectorAll('a[href]'))
+        .find(a => /\/my-account\/user-logout(?:[/?#]|$)/i.test(a.getAttribute('href') || ''));
+      if (logoutLink) logoutLink.click();
+      else location.assign(LOGOUT_URL);
       return;
     }
     GM_setValue(PENDING, {accountId:id, phase:'login', started:Date.now()});
