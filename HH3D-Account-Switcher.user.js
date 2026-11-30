@@ -3,7 +3,7 @@
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
 // @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
-// @version      1.0.4
+// @version      1.0.5
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
 // @match        https://hoathinh3d.id/*
 // @match        https://hoathinh3d.pw/*
@@ -100,7 +100,9 @@
       #hh3das-add{background:#286b55!important}#hh3das-next{background:#315d91!important}
       .hh3das-note{font-size:10px;color:#aab2bd;margin-top:8px}
       #hh3das-panel.hh3das-hidden #hh3das-body{display:none}
-      #hh3das-launch{position:fixed;z-index:2147483645;right:18px;top:110px;border:0;border-radius:50%;width:44px;height:44px;background:#245d91;color:white;font-size:19px;cursor:pointer;box-shadow:0 3px 12px #0006}
+      #hh3das-launch{position:fixed;z-index:2147483647;left:auto;right:18px;top:110px;border:0;border-radius:50%;width:48px;height:48px;min-width:48px;padding:0;background:#245d91;color:white;font-size:21px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;box-shadow:0 3px 14px #0008;display:flex;align-items:center;justify-content:center}
+      #hh3das-launch:active{cursor:grabbing;transform:scale(.96)}
+      @media(max-width:600px){#hh3das-panel{width:min(280px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}#hh3das-launch{width:50px;height:50px}}
     `;
     document.head.append(style);
     document.body.append(panel);
@@ -112,12 +114,7 @@
     $('#hh3das-min', panel).addEventListener('click', () => panel.classList.toggle('hh3das-hidden'));
     $('#hh3das-close', panel).addEventListener('click', () => {
       panel.style.display = 'none';
-      let launch = $('#hh3das-launch');
-      if (!launch) {
-        launch = document.createElement('button'); launch.id = 'hh3das-launch'; launch.textContent = '帳';
-        launch.title = 'Mở HH3D Accounts'; document.body.append(launch);
-        launch.addEventListener('click', () => { panel.style.display = ''; launch.remove(); });
-      }
+      createLauncher(panel);
     });
     $('#hh3das-save', panel).addEventListener('click', () => saveAccountFromForm());
     $('#hh3das-cancel', panel).addEventListener('click', () => clearAccountForm());
@@ -126,26 +123,59 @@
     renderAccounts();
   }
 
-  function makeDraggable(panel, handle) {
+  function makeDraggable(panel, handle, storageKey = POSITION) {
     let start = null;
+    let moved = false;
+    handle.style.touchAction = 'none';
     handle.addEventListener('pointerdown', e => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') && panel.id !== 'hh3das-launch') return;
       const r = panel.getBoundingClientRect();
-      start = {x:e.clientX,y:e.clientY,left:r.left,top:r.top};
-      handle.setPointerCapture(e.pointerId);
+      start = {x:e.clientX,y:e.clientY,left:r.left,top:r.top,pointerId:e.pointerId};
+      moved = false;
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
     });
     handle.addEventListener('pointermove', e => {
-      if (!start) return;
-      const left = Math.max(0, Math.min(innerWidth - panel.offsetWidth, start.left + e.clientX - start.x));
-      const top = Math.max(0, Math.min(innerHeight - 40, start.top + e.clientY - start.y));
+      if (!start || e.pointerId !== start.pointerId) return;
+      const dx=e.clientX-start.x, dy=e.clientY-start.y;
+      if (Math.abs(dx)+Math.abs(dy)>4) moved=true;
+      const left = Math.max(0, Math.min(innerWidth - panel.offsetWidth, start.left + dx));
+      const top = Math.max(0, Math.min(innerHeight - panel.offsetHeight, start.top + dy));
       panel.style.left = left + 'px'; panel.style.top = top + 'px'; panel.style.right = 'auto';
     });
-    handle.addEventListener('pointerup', () => {
-      if (!start) return;
-      const r = panel.getBoundingClientRect();
-      GM_setValue(POSITION, {left:r.left,top:r.top}); start = null;
+    const finish = e => {
+      if (!start || (e && e.pointerId !== start.pointerId)) return;
+      const r=panel.getBoundingClientRect();
+      GM_setValue(storageKey,{left:r.left,top:r.top});
+      start=null;
+      if(panel.id==='hh3das-launch') panel.dataset.dragged = moved ? '1' : '0';
+    };
+    handle.addEventListener('pointerup',finish);
+    handle.addEventListener('pointercancel',finish);
+  }
+
+  function createLauncher(panel) {
+    let launch=$('#hh3das-launch');
+    if(launch) return launch;
+    launch=document.createElement('button');
+    launch.id='hh3das-launch';
+    launch.type='button';
+    launch.textContent='👤';
+    launch.title='Kéo để di chuyển · Chạm để mở HH3D Accounts';
+    launch.setAttribute('aria-label','Mở HH3D Accounts');
+    document.body.append(launch);
+    const saved=GM_getValue('hh3das_launcher_position_v1',null);
+    if(saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)){
+      launch.style.left=Math.max(0,Math.min(innerWidth-50,saved.left))+'px';
+      launch.style.top=Math.max(0,Math.min(innerHeight-50,saved.top))+'px';
+      launch.style.right='auto';
+    }
+    makeDraggable(launch,launch,'hh3das_launcher_position_v1');
+    launch.addEventListener('click',()=>{
+      if(launch.dataset.dragged==='1'){launch.dataset.dragged='0';return;}
+      panel.style.display='';
+      launch.remove();
     });
-    handle.addEventListener('pointercancel', () => { start = null; });
+    return launch;
   }
 
   function renderAccounts() {
