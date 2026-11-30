@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HH3D Account Switcher
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
-// @version      1.0.0
+// @version      1.0.1
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
 // @match        https://hoathinh3d.id/*
 // @match        https://hoathinh3d.pw/*
@@ -293,6 +293,21 @@
     startAccount(next.id);
   }
 
+  async function waitForLogout(timeoutMs = 20000) {
+    const started = Date.now();
+    let loggedOutChecks = 0;
+    while (Date.now() - started < timeoutMs) {
+      if (!loggedIn()) {
+        loggedOutChecks++;
+        if (loggedOutChecks >= 3) return true;
+      } else {
+        loggedOutChecks = 0;
+      }
+      await sleep(500);
+    }
+    return false;
+  }
+
   async function resumePending() {
     const pending = GM_getValue(PENDING, null);
     if (!pending) return;
@@ -302,11 +317,14 @@
       GM_deleteValue(PENDING); setStatus('Đã hủy thao tác chuyển tài khoản bị treo quá lâu.'); return;
     }
     if (pending.phase === 'logout') {
-      if (loggedIn()) {
-        setStatus('Chưa xác nhận đăng xuất. Đã dừng để tránh đăng nhập nhầm.');
+      setStatus('Đang chờ xác nhận đăng xuất tài khoản hiện tại…');
+      const loggedOut = await waitForLogout(20000);
+      if (!loggedOut) {
+        setStatus('Lỗi: Chưa xác nhận được đăng xuất sau 20 giây. Chưa đăng nhập tài khoản mới.');
         GM_deleteValue(PENDING); return;
       }
       GM_setValue(PENDING, {...pending, phase:'login'});
+      setStatus('Đã đăng xuất. Đang chuẩn bị đăng nhập ' + account.username + '…');
       await performLogin(account);
     } else if (pending.phase === 'login') {
       if (loggedIn()) {
