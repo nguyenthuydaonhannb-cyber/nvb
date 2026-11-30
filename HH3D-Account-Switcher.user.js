@@ -75,8 +75,6 @@
     `;
     document.head.append(style);
     document.body.append(panel);
-    panel.appendChild(document.createElement('span'));
-    panel.querySelector('#hh3das-head').appendChild(panel.querySelector('#hh3das-head div'));
     const savedPos = GM_getValue(POSITION, null);
     if (savedPos && Number.isFinite(savedPos.left) && Number.isFinite(savedPos.top)) {
       panel.style.left = savedPos.left + 'px'; panel.style.top = savedPos.top + 'px';
