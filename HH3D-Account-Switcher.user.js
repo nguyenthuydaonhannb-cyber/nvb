@@ -3,10 +3,9 @@
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
 // @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
-// @version      1.0.5
+// @version      1.0.6
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
-// @match        https://hoathinh3d.id/*
-// @match        https://hoathinh3d.pw/*
+// @include      /^https?:\/\/hoathinh3d\.[^/]+\/.*$/i
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
@@ -19,6 +18,7 @@
   const STORE = 'hh3d_as_accounts_v1';
   const PENDING = 'hh3d_as_pending_v1';
   const POSITION = 'hh3d_as_position_v1';
+  const UI_STATE = 'hh3das_ui_state_v1';
   const LOGOUT_URL = location.origin + '/my-account/user-logout';
   const $ = (s, root = document) => root.querySelector(s);
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -62,7 +62,7 @@
     const panel = document.createElement('section');
     panel.id = 'hh3das-panel';
     panel.innerHTML = `
-      <div id="hh3das-head"><span>HH3D Accounts</span><div><button id="hh3das-min" title="Thu gọn">−</button><button id="hh3das-close" title="Ẩn bảng">×</button></div></div>
+      <div id="hh3das-head"><span>HH3D Accounts</span><div><button id="hh3das-close" title="Thu gọn về icon">×</button></div></div>
       <div id="hh3das-body">
         <div id="hh3das-status">Sẵn sàng</div>
         <div class="hh3das-form">
@@ -99,7 +99,6 @@
       .hh3das-actions{display:flex;flex-direction:column;gap:6px;margin-top:9px}
       #hh3das-add{background:#286b55!important}#hh3das-next{background:#315d91!important}
       .hh3das-note{font-size:10px;color:#aab2bd;margin-top:8px}
-      #hh3das-panel.hh3das-hidden #hh3das-body{display:none}
       #hh3das-launch{position:fixed;z-index:2147483647;left:auto;right:18px;top:110px;border:0;border-radius:50%;width:48px;height:48px;min-width:48px;padding:0;background:#245d91;color:white;font-size:21px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;box-shadow:0 3px 14px #0008;display:flex;align-items:center;justify-content:center}
       #hh3das-launch:active{cursor:grabbing;transform:scale(.96)}
       @media(max-width:600px){#hh3das-panel{width:min(280px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}#hh3das-launch{width:50px;height:50px}}
@@ -111,8 +110,8 @@
       panel.style.left = savedPos.left + 'px'; panel.style.top = savedPos.top + 'px';
       panel.style.right = 'auto';
     }
-    $('#hh3das-min', panel).addEventListener('click', () => panel.classList.toggle('hh3das-hidden'));
     $('#hh3das-close', panel).addEventListener('click', () => {
+      GM_setValue(UI_STATE, 'collapsed');
       panel.style.display = 'none';
       createLauncher(panel);
     });
@@ -173,6 +172,7 @@
     launch.addEventListener('click',()=>{
       if(launch.dataset.dragged==='1'){launch.dataset.dragged='0';return;}
       panel.style.display='';
+      GM_setValue(UI_STATE, 'expanded');
       launch.remove();
     });
     return launch;
@@ -405,6 +405,11 @@
   }
 
   makePanel();
+  if (GM_getValue(UI_STATE, 'expanded') === 'collapsed') {
+    const panel = $('#hh3das-panel');
+    if (panel) panel.style.display = 'none';
+    createLauncher(panel);
+  }
   resumePending();
   if (loggedIn()) {
     const uid = currentUserId();
