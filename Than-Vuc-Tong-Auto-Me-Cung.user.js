@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Thần Vực Tông - Auto Mê Cung
 // @namespace    local.hh3d.auto.mecung.standalone
-// @version      1.1.5
+// @version      1.1.6
 // @description  Thần Vực Tông - Tool tự động Mê Cung HH3D, tự nhận diện domain hoathinh3d với các đuôi khác nhau.
 // @include      /^https?:\/\/(?:www\.)?hoathinh3d\.(?:[a-z0-9-]+\.)*[a-z]{2,}\/me-cung(?:\/.*)?(?:[?#].*)?$/i
 // @include      *://hoathinh3d.*/me-cung*
@@ -902,13 +902,25 @@
       const nativeLabel = String(nativeLockButton?.textContent || '').toLowerCase();
       const domState = nativeLabel.includes('mở phòng') ? true : (nativeLabel.includes('khóa phòng') ? false : null);
       cfg.roomLocked = reported === undefined ? (domState === null ? !wasLocked : domState) : (reported === true || reported === 1 || reported === '1' || reported === 'true');
-      const freshToken = String(fresh?.invite_token || '');
-      if (cfg.autoSendLink && fresh?.in_room && fresh.room_code && String(fresh.room_code) === String(cfg.autoLinkRoomCode || fresh.room_code) && wasLocked === false && cfg.roomLocked === true && freshToken && freshToken !== String(cfg.autoLinkLastToken || '')) {
-        cfg.autoLinkRoomCode = String(fresh.room_code);
-        cfg.autoLinkLastToken = freshToken;
-        cfg.autoLinkCreatedAt = Date.now();
-        cfg.autoLinkRetryAt = 0;
-        log('Đã tạo link mới bằng thao tác mở rồi khóa phòng thủ công; bắt đầu lại mốc 1 giờ.');
+      let freshToken = String(fresh?.invite_token || '');
+      const manualRelock = cfg.autoSendLink && fresh?.in_room && fresh.room_code &&
+        String(fresh.room_code) === String(cfg.autoLinkRoomCode || fresh.room_code) &&
+        wasLocked === false && cfg.roomLocked === true;
+      if (manualRelock) {
+        const previousToken = String(cfg.autoLinkLastToken || '');
+        for (let i = 0; i < 5 && (!freshToken || freshToken === previousToken); i++) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          fresh = normalizeStatus(await api('user-status'));
+          lastStatus = fresh;
+          freshToken = String(fresh?.invite_token || '');
+        }
+        if (freshToken && freshToken !== previousToken) {
+          cfg.autoLinkRoomCode = String(fresh.room_code);
+          cfg.autoLinkLastToken = freshToken;
+          cfg.autoLinkCreatedAt = Date.now();
+          cfg.autoLinkRetryAt = 0;
+          log('Đã tạo link mới bằng thao tác mở rồi khóa phòng thủ công; bắt đầu lại mốc 1 giờ.');
+        }
       }
       saveConfig();
       log(cfg.roomLocked ? 'Đã khóa phòng.' : 'Đã mở phòng.');
