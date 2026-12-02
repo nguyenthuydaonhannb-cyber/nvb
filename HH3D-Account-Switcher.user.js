@@ -3,9 +3,12 @@
 // @namespace    https://github.com/nguyenthuydaonhannb-cyber/nvb
 // @updateURL    https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/nguyenthuydaonhannb-cyber/nvb/main/HH3D-Account-Switcher.user.js
-// @version      1.0.6
+// @version      1.0.7
 // @description  Lưu và chuyển đổi nhiều tài khoản HH3D ngay trên trình duyệt
-// @include      /^https?:\/\/hoathinh3d\.[^/]+\/.*$/i
+// @match        https://hoathinh3d.si/*
+// @match        http://hoathinh3d.si/*
+// @include      https://hoathinh3d.*/*
+// @include      http://hoathinh3d.*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
