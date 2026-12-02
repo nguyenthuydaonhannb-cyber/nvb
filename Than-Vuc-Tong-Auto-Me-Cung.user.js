@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Thần Vực Tông - Auto Mê Cung
 // @namespace    local.hh3d.auto.mecung.standalone
-// @version      1.1.4
+// @version      1.1.5
 // @description  Thần Vực Tông - Tool tự động Mê Cung HH3D, tự nhận diện domain hoathinh3d với các đuôi khác nhau.
 // @include      /^https?:\/\/(?:www\.)?hoathinh3d\.(?:[a-z0-9-]+\.)*[a-z]{2,}\/me-cung(?:\/.*)?(?:[?#].*)?$/i
 // @include      *://hoathinh3d.*/me-cung*
@@ -541,7 +541,7 @@
   }
   function isXinLinkMessage(message) {
     const plain = String(message?.message || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').trim();
-    return /^xin\\s+link$/i.test(plain);
+    return /^xin\s+link$/i.test(plain);
   }
   function rememberHandledLinkRequest(id) {
     const key = String(id);
@@ -1323,9 +1323,6 @@
         const token = String(result.invite_token || s.invite_token || '');
         if (!cfg.autoLinkRoomCode) throw new Error('Không xác định được mã phòng để theo dõi link tự động.');
         await sendAutoRoomLink(s, token);
-        cfg.autoLinkLastToken = token;
-        cfg.autoLinkCreatedAt = Date.now();
-        saveConfig();
         log('Đã gửi link khi tạo phòng. Link có hiệu lực 1 giờ; chỉ làm mới khi có người xin link sau khi hết hạn.');
       } else {
         log('Đã ghi nhận thời điểm tạo phòng. Không tự làm mới link khi hết hạn nếu chưa có người xin link.');
