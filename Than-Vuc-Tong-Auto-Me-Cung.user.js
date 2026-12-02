@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Thần Vực Tông - Auto Mê Cung
 // @namespace    local.hh3d.auto.mecung.standalone
-// @version      1.1.3
+// @version      1.1.4
 // @description  Thần Vực Tông - Tool tự động Mê Cung HH3D, tự nhận diện domain hoathinh3d với các đuôi khác nhau.
 // @include      /^https?:\/\/(?:www\.)?hoathinh3d\.(?:[a-z0-9-]+\.)*[a-z]{2,}\/me-cung(?:\/.*)?(?:[?#].*)?$/i
 // @include      *://hoathinh3d.*/me-cung*
@@ -39,6 +39,8 @@
     autoLinkCreatedAt: 0,
     autoLinkLastToken: '',
     autoLinkRetryAt: 0,
+    autoLinkHandledRequests: [],
+    autoLinkPendingRequests: [],
     threadId: '22239',
     endMessageEnabled: false,
     leaveMessage: '',
@@ -69,7 +71,6 @@
   let cfg = loadConfig();
   if (!cfg.uiModeV3) { cfg.panelCollapsed = true; cfg.uiModeV3 = true; localStorage.setItem(STORE_KEY, JSON.stringify(cfg)); }
   let roomChatTimer = null;
-  let autoLinkTimer = null;
   let autoLinkBusy = false;
   let autoLinkCheckBusy = false;
   let roomChatOpen = false;
@@ -106,6 +107,8 @@
       saved.earlyDelay = Math.max(1, Math.min(120, Number(saved.earlyDelay) || 5));
       saved.panelCollapsed = saved.panelCollapsed === true;
       saved.earlyKickEligible = saved.earlyKickEligible === true;
+      saved.autoLinkHandledRequests = Array.isArray(saved.autoLinkHandledRequests) ? saved.autoLinkHandledRequests.map(String).slice(-100) : [];
+      saved.autoLinkPendingRequests = Array.isArray(saved.autoLinkPendingRequests) ? saved.autoLinkPendingRequests.filter(x => x && x.message_id != null).slice(-30) : [];
       // Giữ nội dung đã nhập ở v1.0.7 và chuyển sang mẫu tin nhắn khi thành viên rời phòng.
       if (!Object.prototype.hasOwnProperty.call(stored, 'leaveMessage')) saved.leaveMessage = stored.endMessage || '';
       if (!Object.prototype.hasOwnProperty.call(stored, 'joinMessage')) saved.joinMessage = 'Đang kéo đạo hữu {name}';
@@ -523,81 +526,169 @@
     log(`Đã gửi link phòng ${roomCode} vào Tông Môn.`);
   }
 
-  async function autoLinkWatchdog(observedStatus = null) {
-    if (!cfg.autoSendLink || !cfg.autoLinkRoomCode || !Number(cfg.autoLinkCreatedAt) || autoLinkBusy || autoLinkCheckBusy || busy || manualActionBusy) return;
-    if (Number(cfg.autoLinkRetryAt) > Date.now()) return;
-    autoLinkCheckBusy = true;
-    let s;
-    try {
-      s = observedStatus || normalizeStatus(await api('user-status'));
-      if (!s?.in_room) {
-        cfg.autoLinkRoomCode = ''; cfg.autoLinkCreatedAt = 0; cfg.autoLinkLastToken = ''; cfg.autoLinkRetryAt = 0;
-        saveConfig();
-        log('Không còn ở trong phòng; đã dừng chu kỳ tự làm mới link.');
-        return;
-      }
-      if (String(s.room_code || '') !== String(cfg.autoLinkRoomCode)) {
-        cfg.autoLinkRoomCode = ''; cfg.autoLinkCreatedAt = 0; cfg.autoLinkLastToken = ''; cfg.autoLinkRetryAt = 0;
-        saveConfig();
-        log('Đã chuyển sang phòng khác; dừng chu kỳ link của phòng cũ.');
-        return;
-      }
-      lastStatus = s;
-      lastRoomId = s.room_id || lastRoomId;
-      lastInviteToken = s.invite_token || lastInviteToken;
-      render();
+  const AUTO_LINK_LIFETIME_MS = 60 * 60 * 1000;
+  const bmWatcherStartedAt = Date.now();
+  let bmWatcherInstalled = false;
+  let bmRequestBusy = false;
+  const bmSeenRequestIds = new Set();
 
-      // Không gửi ngay chỉ vì vừa bật tính năng hoặc token thay đổi.
-      // Lần làm mới tự động đầu tiên chỉ diễn ra sau 65 phút tính từ lúc tạo phòng.
-      const dueAt = Number(cfg.autoLinkCreatedAt) + 65 * 60 * 1000;
-      if (Date.now() < dueAt || !isWaiting(s)) return;
+  function betterMessageTime(message) {
+    const raw = Number(message?.created_at);
+    if (Number.isFinite(raw) && raw > 1e12) return raw / 10;
+    if (Number.isFinite(raw) && raw > 1e9) return raw * 1000;
+    const parsed = Date.parse(message?.date_sent || '');
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  function isXinLinkMessage(message) {
+    const plain = String(message?.message || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').trim();
+    return /^xin\\s+link$/i.test(plain);
+  }
+  function rememberHandledLinkRequest(id) {
+    const key = String(id);
+    const list = Array.isArray(cfg.autoLinkHandledRequests) ? cfg.autoLinkHandledRequests.map(String) : [];
+    if (!list.includes(key)) list.push(key);
+    cfg.autoLinkHandledRequests = list.slice(-100);
+  }
+  function queueXinLinkRequests(messages) {
+    if (!cfg.autoSendLink || !Array.isArray(messages)) return;
+    const thread = String(cfg.threadId || '22239');
+    const selfUid = uidKey(currentAccountUid(lastStatus || {}));
+    let changed = false;
+    for (const message of messages) {
+      if (!message || String(message.thread_id || '') !== thread || !isXinLinkMessage(message)) continue;
+      const id = String(message.message_id || '');
+      if (!id || bmSeenRequestIds.has(id)) continue;
+      bmSeenRequestIds.add(id);
+      if (selfUid && String(message.sender_id || '') === selfUid) continue;
+      if (betterMessageTime(message) < bmWatcherStartedAt - 3000) continue;
+      const handled = (cfg.autoLinkHandledRequests || []).map(String).includes(id);
+      const pending = (cfg.autoLinkPendingRequests || []).some(x => String(x.message_id) === id);
+      if (!handled && !pending) {
+        cfg.autoLinkPendingRequests = [...(cfg.autoLinkPendingRequests || []), {
+          message_id: id, thread_id: thread, sender_id: String(message.sender_id || ''),
+          created_at: message.created_at || 0, date_sent: message.date_sent || ''
+        }].slice(-30);
+        changed = true;
+        log('Đã nhận yêu cầu Xin link từ Tông Môn; đang kiểm tra thời hạn link.');
+      }
+    }
+    if (changed) saveConfig();
+    if (cfg.autoLinkPendingRequests?.length) processPendingXinLinkRequests().catch(e => log('Lỗi xử lý yêu cầu Xin link: ' + e.message, 'error'));
+  }
 
-      autoLinkBusy = true;
-      manualActionBusy = true;
-      render();
-      // Đọc lại trạng thái ngay trước khi tác động, chỉ đổi khóa khi phòng đang ở sảnh.
-      s = normalizeStatus(await api('user-status'));
-      if (!s?.in_room || String(s.room_code || '') !== String(cfg.autoLinkRoomCode) || !isWaiting(s)) return;
-      const oldToken = String(s.invite_token || cfg.autoLinkLastToken || '');
-      const lockState = roomLockState(s);
-      if (lockState === null) throw new Error('Không xác định được trạng thái khóa phòng; bỏ qua để an toàn.');
-      if (lockState) await setRoomLockForAutoLink(false, cfg.autoLinkRoomCode);
-      // Chỉ mở rồi khóa lại tại sảnh; chờ xác nhận trạng thái sau mỗi thao tác.
-      const afterLock = await setRoomLockForAutoLink(true, cfg.autoLinkRoomCode);
-      let newToken = String(afterLock.invite_token || '');
-      for (let i = 0; !newToken || newToken === oldToken; i++) {
-        if (i >= 4) break;
-        await new Promise(resolve => setTimeout(resolve, 900));
-        const check = normalizeStatus(await api('user-status'));
-        if (!check?.in_room || String(check.room_code || '') !== String(cfg.autoLinkRoomCode)) {
-          throw new Error('Phòng đã thay đổi sau khi khóa lại; không gửi link.');
+  function installBetterMessagesWatcher() {
+    if (bmWatcherInstalled || !PAGE || typeof PAGE.fetch !== 'function') return;
+    bmWatcherInstalled = true;
+    const originalFetch = PAGE.fetch.bind(PAGE);
+    PAGE.fetch = async function(...args) {
+      const response = await originalFetch(...args);
+      try {
+        const input = args[0];
+        const rawUrl = typeof input === 'string' ? input : (input?.url || '');
+        const parsed = new URL(rawUrl, location.origin);
+        const threadPrefix = '/wp-json/better-messages/v1/thread/';
+        const threadPath = parsed.pathname.startsWith(threadPrefix) ? parsed.pathname.slice(threadPrefix.length) : '';
+        const isThreadRead = !!threadPath && !threadPath.includes('/') && threadPath === String(cfg.threadId || '22239');
+        const isLazyPool = parsed.pathname.endsWith('/wp-json/better-messages/v1/lazyPool');
+        if (isThreadRead || isLazyPool) {
+          response.clone().json().then(data => {
+            const messages = Array.isArray(data?.messages) ? data.messages : [];
+            queueXinLinkRequests(isThreadRead ? messages : messages.filter(m => String(m?.thread_id || '') === String(cfg.threadId || '22239')));
+          }).catch(() => {});
         }
-        newToken = String(check.invite_token || '');
-        lastStatus = check;
+      } catch (_) {}
+      return response;
+    };
+  }
+
+  async function refreshRoomInviteLinkForRequest(s) {
+    if (!s?.in_room || String(s.room_code || '') !== String(cfg.autoLinkRoomCode || '')) {
+      throw new Error('Tài khoản không còn ở đúng phòng đã tạo link.');
+    }
+    if (!isWaiting(s)) return false;
+    const oldToken = String(s.invite_token || cfg.autoLinkLastToken || '');
+    const lockState = roomLockState(s);
+    if (lockState === null) throw new Error('Không xác định được trạng thái khóa phòng; chưa làm mới link.');
+    if (lockState) await setRoomLockForAutoLink(false, cfg.autoLinkRoomCode);
+    const afterLock = await setRoomLockForAutoLink(true, cfg.autoLinkRoomCode);
+    let newToken = String(afterLock.invite_token || '');
+    for (let i = 0; (!newToken || newToken === oldToken) && i < 6; i++) {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      const check = normalizeStatus(await api('user-status'));
+      if (!check?.in_room || String(check.room_code || '') !== String(cfg.autoLinkRoomCode)) {
+        throw new Error('Phòng đã thay đổi trong lúc tạo link mới.');
       }
-      if (!newToken || newToken === oldToken) {
-        cfg.autoLinkRetryAt = Date.now() + 5 * 60 * 1000;
-        saveConfig();
-        throw new Error('Đã mở khóa và khóa lại phòng nhưng invite_token chưa thay đổi. Sẽ thử kiểm tra lại sau 5 phút, không gửi link cũ.');
-      }
-      await sendAutoRoomLink({ ...afterLock, room_code: cfg.autoLinkRoomCode }, newToken);
-      cfg.autoLinkCreatedAt = Date.now();
-      cfg.autoLinkRetryAt = 0;
-      saveConfig();
-    } catch (e) {
-      log(`Tự làm mới link thất bại: ${e?.message || e}`, 'error');
-      if (Number(cfg.autoLinkRetryAt) <= Date.now()) {
-        cfg.autoLinkRetryAt = Date.now() + 60 * 1000;
-        saveConfig();
+      newToken = String(check.invite_token || '');
+      lastStatus = check;
+      render();
+    }
+    if (!newToken || newToken === oldToken) throw new Error('Đã khóa lại phòng nhưng invite_token chưa thay đổi; không gửi link cũ.');
+    cfg.autoLinkCreatedAt = Date.now();
+    cfg.autoLinkLastToken = newToken;
+    cfg.autoLinkRetryAt = 0;
+    saveConfig();
+    await sendAutoRoomLink({ ...afterLock, room_code: cfg.autoLinkRoomCode }, newToken);
+    log('Link đã hết hạn; đã tạo link mới theo yêu cầu Xin link và bắt đầu lại mốc 1 giờ.');
+    return true;
+  }
+
+  async function replyToXinLinkRequest() {
+    const s = normalizeStatus(await api('user-status'));
+    lastStatus = s;
+    lastRoomId = s.room_id || lastRoomId;
+    lastInviteToken = s.invite_token || lastInviteToken;
+    render();
+    if (!s?.in_room || !cfg.autoLinkRoomCode || String(s.room_code || '') !== String(cfg.autoLinkRoomCode)) {
+      throw new Error('Hiện không còn ở đúng phòng đã bật Tự gửi link đến Tông Môn.');
+    }
+    const createdAt = Number(cfg.autoLinkCreatedAt) || 0;
+    const expired = !createdAt || Date.now() - createdAt >= AUTO_LINK_LIFETIME_MS;
+    if (!expired) {
+      const token = String(s.invite_token || cfg.autoLinkLastToken || '');
+      if (!token) throw new Error('Chưa lấy được invite_token hiện tại.');
+      await sendAutoRoomLink(s, token);
+      log('Link vẫn còn hạn; đã gửi lại link hiện tại theo yêu cầu Xin link.');
+      return true;
+    }
+    if (!isWaiting(s)) return false;
+    if (autoLinkBusy || autoLinkCheckBusy || manualActionBusy || busy) return false;
+    autoLinkBusy = true;
+    autoLinkCheckBusy = true;
+    manualActionBusy = true;
+    render();
+    try {
+      const latest = normalizeStatus(await api('user-status'));
+      if (!latest?.in_room || String(latest.room_code || '') !== String(cfg.autoLinkRoomCode) || !isWaiting(latest)) return false;
+      await refreshRoomInviteLinkForRequest(latest);
+      return true;
+    } finally {
+      autoLinkBusy = false;
+      autoLinkCheckBusy = false;
+      manualActionBusy = false;
+      render();
+      if (cfg.enabled) scheduleNext(1200);
+    }
+  }
+
+  async function processPendingXinLinkRequests() {
+    if (bmRequestBusy || !cfg.autoSendLink || !Array.isArray(cfg.autoLinkPendingRequests) || !cfg.autoLinkPendingRequests.length) return;
+    bmRequestBusy = true;
+    try {
+      for (const request of [...cfg.autoLinkPendingRequests]) {
+        if (autoLinkBusy || autoLinkCheckBusy || manualActionBusy || busy) break;
+        try {
+          const sent = await replyToXinLinkRequest();
+          if (!sent) break;
+          cfg.autoLinkPendingRequests = (cfg.autoLinkPendingRequests || []).filter(x => String(x.message_id) !== String(request.message_id));
+          rememberHandledLinkRequest(request.message_id);
+          saveConfig();
+        } catch (e) {
+          log('Chưa xử lý được yêu cầu Xin link: ' + e.message, 'error');
+          break;
+        }
       }
     } finally {
-      autoLinkCheckBusy = false;
-      if (autoLinkBusy) {
-        autoLinkBusy = false;
-        manualActionBusy = false;
-        render();
-        if (cfg.enabled) scheduleNext(1200);
-      }
+      bmRequestBusy = false;
     }
   }
 
@@ -811,6 +902,14 @@
       const nativeLabel = String(nativeLockButton?.textContent || '').toLowerCase();
       const domState = nativeLabel.includes('mở phòng') ? true : (nativeLabel.includes('khóa phòng') ? false : null);
       cfg.roomLocked = reported === undefined ? (domState === null ? !wasLocked : domState) : (reported === true || reported === 1 || reported === '1' || reported === 'true');
+      const freshToken = String(fresh?.invite_token || '');
+      if (cfg.autoSendLink && fresh?.in_room && fresh.room_code && String(fresh.room_code) === String(cfg.autoLinkRoomCode || fresh.room_code) && wasLocked === false && cfg.roomLocked === true && freshToken && freshToken !== String(cfg.autoLinkLastToken || '')) {
+        cfg.autoLinkRoomCode = String(fresh.room_code);
+        cfg.autoLinkLastToken = freshToken;
+        cfg.autoLinkCreatedAt = Date.now();
+        cfg.autoLinkRetryAt = 0;
+        log('Đã tạo link mới bằng thao tác mở rồi khóa phòng thủ công; bắt đầu lại mốc 1 giờ.');
+      }
       saveConfig();
       log(cfg.roomLocked ? 'Đã khóa phòng.' : 'Đã mở phòng.');
     } catch (e) {
@@ -1184,7 +1283,6 @@
 
   async function createRoom() {
     if (busy) return;
-    const createClickedAt = Date.now();
     busy = true;
     let reloadAfterCreate = false;
     try {
@@ -1212,7 +1310,7 @@
       lastMembers = [];
       // Bộ đếm luôn bắt đầu tại thời điểm nhấn TẠO PHÒNG, không phụ thuộc checkbox gửi link.
       cfg.autoLinkRoomCode = String(result.room_code || '');
-      cfg.autoLinkCreatedAt = createClickedAt;
+      cfg.autoLinkCreatedAt = Date.now();
       cfg.autoLinkLastToken = cfg.autoSendLink ? '' : String(result.invite_token || '');
       cfg.autoLinkRetryAt = 0;
       saveConfig();
@@ -1225,9 +1323,12 @@
         const token = String(result.invite_token || s.invite_token || '');
         if (!cfg.autoLinkRoomCode) throw new Error('Không xác định được mã phòng để theo dõi link tự động.');
         await sendAutoRoomLink(s, token);
-        log('Đã bật chu kỳ tự làm mới link: bộ đếm tính từ lúc nhấn tạo phòng; sau 1 giờ 5 phút chỉ làm mới khi phòng ở sảnh.');
+        cfg.autoLinkLastToken = token;
+        cfg.autoLinkCreatedAt = Date.now();
+        saveConfig();
+        log('Đã gửi link khi tạo phòng. Link có hiệu lực 1 giờ; chỉ làm mới khi có người xin link sau khi hết hạn.');
       } else {
-        log('Đã ghi nhận mốc tạo phòng. Nếu bật tự gửi link sau đó, tool sẽ chờ đủ 1 giờ 5 phút rồi mới làm mới và gửi link.');
+        log('Đã ghi nhận thời điểm tạo phòng. Không tự làm mới link khi hết hạn nếu chưa có người xin link.');
       }
     } catch (e) { log(e.message, 'error'); }
     finally {
@@ -1543,13 +1644,6 @@
       lastRoomId = s.room_id || null;
       lastInviteToken = s.invite_token || null;
       render();
-      await autoLinkWatchdog(s);
-      // Nếu watchdog khác đang kiểm tra/làm mới link, nhường vòng lặp để không khởi động trận trước.
-      if (autoLinkCheckBusy || autoLinkBusy || manualActionBusy) { scheduleNext(1200); return; }
-      if (cfg.autoSendLink && cfg.autoLinkRoomCode && Number(cfg.autoLinkRetryAt) > Date.now() && roomLockState(lastStatus || s) !== true) {
-        scheduleNext(1500);
-        return;
-      }
       await observeMemberChanges(s);
       if (!s.in_room) {
         scheduleNext(3000);
@@ -1680,6 +1774,8 @@
   // Theo dõi trực tiếp trang Mê Cung hiện tại (không còn iframe).
   installNativeGameObserver(PAGE);
   buildPanel();
+  installBetterMessagesWatcher();
+  setInterval(() => processPendingXinLinkRequests().catch(e => log('Lỗi kiểm tra yêu cầu Xin link: ' + e.message, 'error')), 5000);
   const floatingPanel = document.querySelector('#amc-panel');
   if (floatingPanel) {
     applyPosition(floatingPanel, cfg.panelPosition, { x: Math.max(8, window.innerWidth - 60), y: 100 });
@@ -1687,9 +1783,7 @@
   }
   if (roomChatTimer) clearInterval(roomChatTimer);
   roomChatTimer = setInterval(syncRoomChat, 1800);
-  if (autoLinkTimer) clearInterval(autoLinkTimer);
-  autoLinkTimer = setInterval(autoLinkWatchdog, 10000);
   refreshStatus().catch(() => {});
-  log('Thần Vực Tông Auto Mê Cung v1.1.1 đã khởi động trực tiếp trên trang Mê Cung.');
+  log('Thần Vực Tông Auto Mê Cung v1.1.4 đã khởi động trực tiếp trên trang Mê Cung.');
   if (cfg.enabled && !loopStarted) { loopStarted = true; stopped = false; scheduleNext(1200); }
 })();
