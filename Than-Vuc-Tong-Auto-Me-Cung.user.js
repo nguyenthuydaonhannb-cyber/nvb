@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Thần Vực Tông - Auto Mê Cung
 // @namespace    local.hh3d.auto.mecung.standalone
-// @version      1.1.6
+// @version      1.1.7
 // @description  Thần Vực Tông - Tool tự động Mê Cung HH3D, tự nhận diện domain hoathinh3d với các đuôi khác nhau.
 // @include      /^https?:\/\/(?:www\.)?hoathinh3d\.(?:[a-z0-9-]+\.)*[a-z]{2,}\/me-cung(?:\/.*)?(?:[?#].*)?$/i
 // @include      *://hoathinh3d.*/me-cung*
@@ -530,6 +530,10 @@
   const bmWatcherStartedAt = Date.now();
   let bmWatcherInstalled = false;
   let bmRequestBusy = false;
+  let bmPollBusy = false;
+  let bmPollInitialized = false;
+  let bmLastMessageId = 0;
+  let bmPollLastErrorAt = 0;
   const bmSeenRequestIds = new Set();
 
   function betterMessageTime(message) {
@@ -599,6 +603,58 @@
       } catch (_) {}
       return response;
     };
+  }
+
+  // Chủ động đọc tin nhắn mới của Tông Môn ngay trên /me-cung.
+  // Better Messages dùng loadMore(mode="newer") để lấy các tin có ID lớn hơn mốc đã đọc.
+  async function pollBetterMessages() {
+    if (!cfg.autoSendLink || bmPollBusy) return;
+    const thread = String(cfg.threadId || '22239').trim();
+    const n = nonce();
+    if (!thread || !n) return;
+    bmPollBusy = true;
+    try {
+      const url = `/wp-json/better-messages/v1/thread/${encodeURIComponent(thread)}/loadMore?nocache=${Date.now()}`;
+      const payload = {
+        loaded: [],
+        to: bmPollInitialized ? bmLastMessageId : 0,
+        mode: 'newer'
+      };
+      const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'X-WP-Nonce': n,
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.code || data?.success === false) {
+        throw new Error(data?.message || data?.data?.message || `HTTP ${response.status}`);
+      }
+      const messages = Array.isArray(data?.messages) ? data.messages :
+        (Array.isArray(data?.data?.messages) ? data.data.messages : []);
+      if (messages.length) {
+        // Lần đầu chỉ nhận những tin phát sinh sau khi userscript khởi động;
+        // các tin cũ được bỏ qua bởi mốc bmWatcherStartedAt trong queueXinLinkRequests.
+        queueXinLinkRequests(messages);
+        const maxId = messages.reduce((max, item) => Math.max(max, Number(item?.message_id) || 0), bmLastMessageId);
+        if (maxId > bmLastMessageId) bmLastMessageId = maxId;
+      }
+      bmPollInitialized = true;
+      bmPollLastErrorAt = 0;
+    } catch (e) {
+      // Không ghi log liên tục nếu API tạm thời lỗi hoặc nonce chưa được làm mới.
+      if (Date.now() - bmPollLastErrorAt > 60000) {
+        bmPollLastErrorAt = Date.now();
+        log('Chưa đọc được tin nhắn Tông Môn: ' + (e?.message || e), 'error');
+      }
+    } finally {
+      bmPollBusy = false;
+    }
   }
 
   async function refreshRoomInviteLinkForRequest(s) {
@@ -1784,7 +1840,12 @@
   installNativeGameObserver(PAGE);
   buildPanel();
   installBetterMessagesWatcher();
-  setInterval(() => processPendingXinLinkRequests().catch(e => log('Lỗi kiểm tra yêu cầu Xin link: ' + e.message, 'error')), 5000);
+  // Poll chủ động 4 giây/lần; không cần mở khung chat Tông Môn trên trang Mê Cung.
+  pollBetterMessages().catch(() => {});
+  setInterval(() => {
+    pollBetterMessages().catch(() => {});
+    processPendingXinLinkRequests().catch(e => log('Lỗi xử lý yêu cầu Xin link: ' + e.message, 'error'));
+  }, 4000);
   const floatingPanel = document.querySelector('#amc-panel');
   if (floatingPanel) {
     applyPosition(floatingPanel, cfg.panelPosition, { x: Math.max(8, window.innerWidth - 60), y: 100 });
@@ -1793,6 +1854,6 @@
   if (roomChatTimer) clearInterval(roomChatTimer);
   roomChatTimer = setInterval(syncRoomChat, 1800);
   refreshStatus().catch(() => {});
-  log('Thần Vực Tông Auto Mê Cung v1.1.4 đã khởi động trực tiếp trên trang Mê Cung.');
+  log('Thần Vực Tông Auto Mê Cung v1.1.7 đã khởi động trực tiếp trên trang Mê Cung.');
   if (cfg.enabled && !loopStarted) { loopStarted = true; stopped = false; scheduleNext(1200); }
 })();
