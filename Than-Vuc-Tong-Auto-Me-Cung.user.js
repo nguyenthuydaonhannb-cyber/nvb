@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Thần Vực Tông - Auto Mê Cung
 // @namespace    local.hh3d.auto.mecung.standalone
-// @version      1.1.7
+// @version      1.1.8
 // @description  Thần Vực Tông - Tool tự động Mê Cung HH3D, tự nhận diện domain hoathinh3d với các đuôi khác nhau.
 // @include      /^https?:\/\/(?:www\.)?hoathinh3d\.(?:[a-z0-9-]+\.)*[a-z]{2,}\/me-cung(?:\/.*)?(?:[?#].*)?$/i
 // @include      *://hoathinh3d.*/me-cung*
@@ -169,9 +169,24 @@
     } catch (_) {}
   }
   function nonce() {
+    // HAR thực tế của Better Messages/HH3D cho thấy nonce được nhúng ở
+    // hh3dData.restNonce và Better_Messages.nonce trên HTML trang.
     try {
-      const n = PAGE.getHH3DRestNonce?.();
-      if (n) return n;
+      const candidates = [
+        PAGE.hh3dData?.restNonce,
+        PAGE.Better_Messages?.nonce,
+        PAGE.hh3dPerfV2?.nonce,
+        PAGE.getHH3DRestNonce?.()
+      ];
+      for (const value of candidates) {
+        if (typeof value === 'string' && value.trim()) return value.trim();
+      }
+    } catch (_) {}
+    // Dự phòng khi userscript chạy ở isolated world và không đọc được biến global.
+    try {
+      const extra = document.getElementById('hh3d-main-js-extra')?.textContent || '';
+      const match = extra.match(/\brestNonce\s*["']?\s*:\s*["']([^"']+)["']/i);
+      if (match?.[1]) return match[1].trim();
     } catch (_) {}
     return nativeRestNonce || '';
   }
@@ -534,6 +549,7 @@
   let bmPollInitialized = false;
   let bmLastMessageId = 0;
   let bmPollLastErrorAt = 0;
+  const bmKnownMessageIds = new Set();
   const bmSeenRequestIds = new Set();
 
   function betterMessageTime(message) {
@@ -605,8 +621,9 @@
     };
   }
 
-  // Chủ động đọc tin nhắn mới của Tông Môn ngay trên /me-cung.
-  // Better Messages dùng loadMore(mode="newer") để lấy các tin có ID lớn hơn mốc đã đọc.
+  // Chủ động đọc tin nhắn Tông Môn theo đúng request ghi nhận trong HAR:
+  // POST /wp-json/better-messages/v1/thread/{thread_id}
+  // body: { messages: [các message_id đã có ở local DB] }.
   async function pollBetterMessages() {
     if (!cfg.autoSendLink || bmPollBusy) return;
     const thread = String(cfg.threadId || '22239').trim();
@@ -614,12 +631,8 @@
     if (!thread || !n) return;
     bmPollBusy = true;
     try {
-      const url = `/wp-json/better-messages/v1/thread/${encodeURIComponent(thread)}/loadMore?nocache=${Date.now()}`;
-      const payload = {
-        loaded: [],
-        to: bmPollInitialized ? bmLastMessageId : 0,
-        mode: 'newer'
-      };
+      const url = `/wp-json/better-messages/v1/thread/${encodeURIComponent(thread)}?nocache=${Date.now()}`;
+      const payload = { messages: Array.from(bmKnownMessageIds).slice(-200) };
       const response = await fetch(url, {
         method: 'POST',
         credentials: 'same-origin',
@@ -637,17 +650,23 @@
       }
       const messages = Array.isArray(data?.messages) ? data.messages :
         (Array.isArray(data?.data?.messages) ? data.data.messages : []);
+      if (!Array.isArray(data?.messages) && !Array.isArray(data?.data?.messages)) {
+        throw new Error('Response Better Messages không có danh sách messages như HAR.');
+      }
       if (messages.length) {
-        // Lần đầu chỉ nhận những tin phát sinh sau khi userscript khởi động;
-        // các tin cũ được bỏ qua bởi mốc bmWatcherStartedAt trong queueXinLinkRequests.
         queueXinLinkRequests(messages);
+        for (const item of messages) {
+          const id = Number(item?.message_id);
+          if (Number.isSafeInteger(id) && id > 0) bmKnownMessageIds.add(id);
+        }
         const maxId = messages.reduce((max, item) => Math.max(max, Number(item?.message_id) || 0), bmLastMessageId);
         if (maxId > bmLastMessageId) bmLastMessageId = maxId;
+        // Giới hạn bộ nhớ local theo cấu hình Better Messages (200 tin/đoạn chat).
+        while (bmKnownMessageIds.size > 200) bmKnownMessageIds.delete(bmKnownMessageIds.values().next().value);
       }
       bmPollInitialized = true;
       bmPollLastErrorAt = 0;
     } catch (e) {
-      // Không ghi log liên tục nếu API tạm thời lỗi hoặc nonce chưa được làm mới.
       if (Date.now() - bmPollLastErrorAt > 60000) {
         bmPollLastErrorAt = Date.now();
         log('Chưa đọc được tin nhắn Tông Môn: ' + (e?.message || e), 'error');
@@ -1854,6 +1873,6 @@
   if (roomChatTimer) clearInterval(roomChatTimer);
   roomChatTimer = setInterval(syncRoomChat, 1800);
   refreshStatus().catch(() => {});
-  log('Thần Vực Tông Auto Mê Cung v1.1.7 đã khởi động trực tiếp trên trang Mê Cung.');
+  log('Thần Vực Tông Auto Mê Cung v1.1.8 đã khởi động trực tiếp trên trang Mê Cung.');
   if (cfg.enabled && !loopStarted) { loopStarted = true; stopped = false; scheduleNext(1200); }
 })();
